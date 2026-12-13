@@ -23,10 +23,11 @@
 
 # Project
 
-OSC 1717 lets a diff renderer say what each row of its output shows. `docs/protocol.md` defines the protocol, and the `osc1717` crate reads and writes its records.
+osc1717e extends [OSC 1717](https://github.com/stefanhaller/diff-line-metadata-spec), Stefan Haller's protocol by which a diff renderer says what each row of its output shows. `docs/extensions.md` defines the records we add, and the `osc1717e` crate reads and writes the spec's records and ours.
 
-- The protocol document and the crate change together, in one commit.
-- Renderers and viewers are released separately, so a change must leave the records of version 1 meaning what they do. Readers ignore records they don't know, so a new kind of record is safe to add; a new meaning for an existing one needs a new version.
+- The spec isn't ours. Follow it for the handshake, framing, placement and its own records, and never present an addition as part of it. Link to it rather than restating it.
+- `docs/extensions.md` and the crate change together, in one commit.
+- Renderers and hosts are released separately, so a change must leave existing records meaning what they do. Hosts ignore types they don't know, so a new one is safe to add, if the spec doesn't use its letter.
 - Reading and writing agree: whatever `parse` accepts in canonical form, `Display` writes back unchanged. Add each new kind to `writes_what_it_parses`.
 - The crate stays pure, with no I/O and no dependencies outside tests. Running renderers, emulating a terminal and staging belong to the programs that use it.
 - Add dev-dependencies with `cargo add` at their latest version.
