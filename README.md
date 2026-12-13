@@ -46,4 +46,4 @@ A host whose terminal emulator hands it unknown OSC sequences strips `osc1717e::
 
 ## Licence
 
-MIT; see [LICENSE](LICENSE). The OSC 1717 spec is CC0.
+MIT; see [LICENSE](LICENSE). The crate's parser derives from lazygit's, which is MIT-licensed, Copyright (c) 2018 Jesse Duffield. The OSC 1717 spec is [CC0](https://github.com/stefanhaller/diff-line-metadata-spec/blob/main/LICENSE), in the public domain.
