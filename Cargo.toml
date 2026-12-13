@@ -1,14 +1,14 @@
 [package]
-name = "osc1717"
-version = "0.1.0"
+name = "osc1717e"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "OSC 1717: escape sequences a diff renderer uses to say what each row of a diff shows"
-repository = "https://github.com/garthdw/osc1717"
+description = "Reads and writes OSC 1717 diff line metadata, with records for spans and entities"
+repository = "https://github.com/garthdw/osc1717e"
 publish = false
 
 [lib]
-path = "src/osc1717.rs"
+path = "src/osc1717e.rs"
 
 [dev-dependencies]
 pretty_assertions = "1.4.1"

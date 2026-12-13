@@ -1,11 +1,13 @@
 //! The records a diff renderer adds to its output, as `ESC ] 1717 ; <payload> BEL`, to say what
-//! each row shows. See `docs/protocol.md`.
+//! each row shows: those of the [OSC 1717 spec](https://github.com/stefanhaller/diff-line-metadata-spec),
+//! and the spans, entities and breadcrumbs of `docs/extensions.md`.
 
 use std::fmt;
 use std::ops::RangeInclusive;
 
-/// The environment variable that asks a renderer for records, when it is [`ENV_VALUE`].
+/// The environment variable in which a host lists the versions it reads, asking for records.
 pub const ENV_VAR: &str = "OSC1717";
+/// What a host that reads these records sets [`ENV_VAR`] to.
 pub const ENV_VALUE: &str = "V1";
 
 /// What a renderer asked for records prints first, whatever the diff.
@@ -121,6 +123,11 @@ impl fmt::Display for Record {
         };
         write!(formatter, "1;{kind};{first};{second};{}", self.path())
     }
+}
+
+/// Whether a host that set [`ENV_VAR`] to `versions` reads these records.
+pub fn is_requested_by(versions: &str) -> bool {
+    versions.split(',').any(|version| version == ENV_VALUE)
 }
 
 /// Whether a renderer's output has a handshake or record in it, of any version.
@@ -542,6 +549,16 @@ mod tests {
             ]
             .map(|record| record.expect("a record"))
         );
+    }
+
+    #[test]
+    fn is_requested_by_a_host_that_lists_the_version() {
+        assert!(is_requested_by(ENV_VALUE));
+        assert!(is_requested_by("V1,V2"));
+        assert!(is_requested_by("V2,V1"));
+        assert!(!is_requested_by("V2"));
+        assert!(!is_requested_by("V10"));
+        assert!(!is_requested_by(""));
     }
 
     #[test]
