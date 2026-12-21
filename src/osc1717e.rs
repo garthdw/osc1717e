@@ -255,6 +255,10 @@ fn optional<T>(field: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<Opt
 }
 
 fn number(field: &str) -> Option<u32> {
+    // `parse` also takes a sign.
+    if !field.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     field.parse().ok()
 }
 
@@ -405,6 +409,8 @@ mod tests {
             ("too few fields", "1;c;1", None),
             ("non-numeric new line", "1;c;x;;foo.txt", None),
             ("non-numeric old line", "1;d;2;y;foo.txt", None),
+            ("signed new line", "1;c;+1;;foo.txt", None),
+            ("signed old line", "1;d;2;+3;foo.txt", None),
             ("no new line on a content line", "1;c;;;foo.txt", None),
             ("no new line on a hunk header", "1;h;;;foo.txt", None),
             ("handshake", "1", None),
@@ -434,6 +440,8 @@ mod tests {
             ("no end", "1;e;4;;foo.txt", None),
             ("ending before it starts", "1;e;8-4;;foo.txt", None),
             ("starting at zero", "1;e;0-4;;foo.txt", None),
+            ("a signed start", "1;e;+4-8;;foo.txt", None),
+            ("a signed end", "1;e;4-+8;;foo.txt", None),
         ];
         assert_parses(scenarios);
     }
@@ -462,6 +470,7 @@ mod tests {
                 entity(Some(1), "a.ts::function::f", "dir;a.ts"),
             ),
             ("a unit of zero", "1;s;0;a.ts::function::f;a.ts", None),
+            ("a signed unit", "1;s;+1;a.ts::function::f;a.ts", None),
             (
                 "a unit that is no number",
                 "1;s;x;a.ts::function::f;a.ts",
