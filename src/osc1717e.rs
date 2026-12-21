@@ -48,6 +48,30 @@ pub enum LineKind {
     HunkHeader,
 }
 
+impl LineKind {
+    const ALL: [LineKind; 5] = [
+        LineKind::Context,
+        LineKind::Added,
+        LineKind::Deleted,
+        LineKind::FileHeader,
+        LineKind::HunkHeader,
+    ];
+
+    fn letter(self) -> &'static str {
+        match self {
+            LineKind::Context => "c",
+            LineKind::Added => "a",
+            LineKind::Deleted => "d",
+            LineKind::FileHeader => "f",
+            LineKind::HunkHeader => "h",
+        }
+    }
+
+    fn from_letter(letter: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.letter() == letter)
+    }
+}
+
 /// The row stands for every change line in its ranges: additions by the new file's lines,
 /// deletions by the old file's. At least one range is present.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,13 +123,7 @@ impl fmt::Display for Record {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, first, second) = match self {
             Record::Line(line) => (
-                match line.kind {
-                    LineKind::Context => "c",
-                    LineKind::Added => "a",
-                    LineKind::Deleted => "d",
-                    LineKind::FileHeader => "f",
-                    LineKind::HunkHeader => "h",
-                },
+                line.kind.letter(),
                 number_field(line.new_line),
                 number_field(line.old_line),
             ),
@@ -140,8 +158,8 @@ pub fn is_spoken_in(output: &[u8]) -> bool {
 /// The records in `output`, in order, leaving out what [`parse`] doesn't understand.
 pub fn records(output: &str) -> impl Iterator<Item = Record> {
     output.split(OPENING).skip(1).filter_map(|rest| {
-        let end = rest.find(['\x07', '\x1b'])?;
-        parse(rest.get(..end)?)
+        let (payload, _) = rest.split_once(['\x07', '\x1b'])?;
+        parse(payload)
     })
 }
 
@@ -150,55 +168,47 @@ pub fn records(output: &str) -> impl Iterator<Item = Record> {
 pub fn parse(payload: &str) -> Option<Record> {
     // The path comes last and may itself contain ';'.
     let mut fields = payload.splitn(5, ';');
-    let [version, kind, first, second, path] = std::array::from_fn(|_| fields.next());
-    let (kind, first, second, path) = (kind?, first?, second?, path?.to_owned());
-    if version? != "1" {
+    if fields.next()? != "1" {
         return None;
     }
+    let (kind, first, second, path) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+    );
     match kind {
         "e" => {
-            let new_lines = range(first)?;
-            let old_lines = range(second)?;
+            let new_lines = optional(first, range)?;
+            let old_lines = optional(second, range)?;
             if new_lines.is_none() && old_lines.is_none() {
                 return None;
             }
             Some(Record::Span(Span {
                 new_lines,
                 old_lines,
-                path,
+                path: path.to_owned(),
             }))
         }
         "s" => {
-            let unit = optional_number(first)?;
-            if unit == Some(0) || second.is_empty() {
+            let unit = optional(first, number)?;
+            if unit == Some(0) {
                 return None;
             }
             Some(Record::Entity(Entity {
                 unit,
-                id: percent_decode(second)?,
-                path,
+                id: text(second)?,
+                path: path.to_owned(),
             }))
         }
-        "b" => {
-            if first.is_empty() || second.is_empty() {
-                return None;
-            }
-            Some(Record::Breadcrumb(Breadcrumb {
-                id: percent_decode(first)?,
-                breadcrumb: percent_decode(second)?,
-                path,
-            }))
-        }
-        _ => {
-            let kind = match kind {
-                "c" => LineKind::Context,
-                "a" => LineKind::Added,
-                "d" => LineKind::Deleted,
-                "f" => LineKind::FileHeader,
-                "h" => LineKind::HunkHeader,
-                _ => return None,
-            };
-            let new_line = optional_number(first)?;
+        "b" => Some(Record::Breadcrumb(Breadcrumb {
+            id: text(first)?,
+            breadcrumb: text(second)?,
+            path: path.to_owned(),
+        })),
+        letter => {
+            let kind = LineKind::from_letter(letter)?;
+            let new_line = optional(first, number)?;
             // Only a file header has no line; on another kind, acting on a line we don't have
             // would stage the wrong one.
             if new_line.is_none() && kind != LineKind::FileHeader {
@@ -207,8 +217,8 @@ pub fn parse(payload: &str) -> Option<Record> {
             Some(Record::Line(Line {
                 kind,
                 new_line,
-                old_line: optional_number(second)?,
-                path,
+                old_line: optional(second, number)?,
+                path: path.to_owned(),
             }))
         }
     }
@@ -226,44 +236,52 @@ fn range_field(range: Option<&RangeInclusive<u32>>) -> String {
 
 /// Escapes `%`, `;` and anything that is not printable ASCII.
 fn percent_encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b' '..=b'~' if !matches!(byte, b'%' | b';') => char::from(byte).to_string(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b' '..=b'~' if !matches!(byte, b'%' | b';') => encoded.push(char::from(byte)),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 /// `None` for a malformed field, `Some(None)` for an empty one.
-fn optional_number(field: &str) -> Option<Option<u32>> {
+fn optional<T>(field: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<Option<T>> {
     if field.is_empty() {
         return Some(None);
     }
-    field.parse().ok().map(Some)
+    parse(field).map(Some)
 }
 
-fn range(field: &str) -> Option<Option<RangeInclusive<u32>>> {
-    if field.is_empty() {
-        return Some(None);
+fn number(field: &str) -> Option<u32> {
+    // `parse` also takes a sign.
+    if !field.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
+    field.parse().ok()
+}
+
+fn range(field: &str) -> Option<RangeInclusive<u32>> {
     let (start, end) = field.split_once('-')?;
-    let (start, end): (u32, u32) = (start.parse().ok()?, end.parse().ok()?);
-    (0 < start && start <= end).then_some(Some(start..=end))
+    let (start, end) = (number(start)?, number(end)?);
+    (0 < start && start <= end).then_some(start..=end)
 }
 
-/// Decodes `%XX` escapes, rejecting a malformed one or text that isn't UTF-8 once decoded.
-fn percent_decode(text: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut rest = text.as_bytes();
+/// Decodes a non-empty field's `%XX` escapes, rejecting a malformed one or text that isn't UTF-8
+/// once decoded.
+fn text(field: &str) -> Option<String> {
+    if field.is_empty() {
+        return None;
+    }
+    let hex_digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut bytes = Vec::with_capacity(field.len());
+    let mut rest = field.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
         if byte == b'%' {
-            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
-            // `from_str_radix` also takes a sign.
-            if hex.starts_with('+') {
-                return None;
-            }
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            rest = tail.get(2..)?;
+            let (&[high, low], tail) = tail.split_first_chunk()?;
+            bytes.push(u8::try_from(hex_digit(high)? * 16 + hex_digit(low)?).ok()?);
+            rest = tail;
         } else {
             bytes.push(byte);
             rest = tail;
@@ -316,6 +334,12 @@ mod tests {
             breadcrumb: breadcrumb.to_owned(),
             path: path.to_owned(),
         }))
+    }
+
+    fn assert_parses<const N: usize>(scenarios: [(&str, &str, Option<Record>); N]) {
+        for (name, payload, expected) in scenarios {
+            assert_eq!(parse(payload), expected, "{name}");
+        }
     }
 
     #[test]
@@ -385,13 +409,13 @@ mod tests {
             ("too few fields", "1;c;1", None),
             ("non-numeric new line", "1;c;x;;foo.txt", None),
             ("non-numeric old line", "1;d;2;y;foo.txt", None),
+            ("signed new line", "1;c;+1;;foo.txt", None),
+            ("signed old line", "1;d;2;+3;foo.txt", None),
             ("no new line on a content line", "1;c;;;foo.txt", None),
             ("no new line on a hunk header", "1;h;;;foo.txt", None),
             ("handshake", "1", None),
         ];
-        for (name, payload, expected) in scenarios {
-            assert_eq!(parse(payload), expected, "{name}");
-        }
+        assert_parses(scenarios);
     }
 
     #[test]
@@ -416,20 +440,19 @@ mod tests {
             ("no end", "1;e;4;;foo.txt", None),
             ("ending before it starts", "1;e;8-4;;foo.txt", None),
             ("starting at zero", "1;e;0-4;;foo.txt", None),
+            ("a signed start", "1;e;+4-8;;foo.txt", None),
+            ("a signed end", "1;e;4-+8;;foo.txt", None),
         ];
-        for (name, payload, expected) in scenarios {
-            assert_eq!(parse(payload), expected, "{name}");
-        }
+        assert_parses(scenarios);
     }
 
     #[test]
     fn entities() {
-        let cart = "src/cart.ts::class::Cart::addItem";
         let scenarios = [
             (
                 "a row of a unit",
                 "1;s;2;src/cart.ts::class::Cart::addItem;src/cart.ts",
-                entity(Some(2), cart, "src/cart.ts"),
+                entity(Some(2), "src/cart.ts::class::Cart::addItem", "src/cart.ts"),
             ),
             (
                 "a row outside every unit",
@@ -447,6 +470,7 @@ mod tests {
                 entity(Some(1), "a.ts::function::f", "dir;a.ts"),
             ),
             ("a unit of zero", "1;s;0;a.ts::function::f;a.ts", None),
+            ("a signed unit", "1;s;+1;a.ts::function::f;a.ts", None),
             (
                 "a unit that is no number",
                 "1;s;x;a.ts::function::f;a.ts",
@@ -459,9 +483,7 @@ mod tests {
             ("too few fields", "1;s;1;a.ts::function::f", None),
             ("unknown version", "2;s;1;a.ts::function::f;a.ts", None),
         ];
-        for (name, payload, expected) in scenarios {
-            assert_eq!(parse(payload), expected, "{name}");
-        }
+        assert_parses(scenarios);
     }
 
     #[test]
@@ -500,9 +522,7 @@ mod tests {
             ("too few fields", "1;b;a.ts::function::f;f", None),
             ("unknown version", "2;b;a.ts::function::f;f;a.ts", None),
         ];
-        for (name, payload, expected) in scenarios {
-            assert_eq!(parse(payload), expected, "{name}");
-        }
+        assert_parses(scenarios);
     }
 
     #[test]
@@ -524,7 +544,7 @@ mod tests {
         for payload in payloads {
             let record = parse(payload).expect(payload);
             assert_eq!(record.to_string(), payload);
-            assert_eq!(record.escape_sequence(), format!("\x1b]1717;{payload}\x07"));
+            assert_eq!(record.escape_sequence(), format!("{OPENING}{payload}\x07"));
         }
     }
 
@@ -542,12 +562,11 @@ mod tests {
              \x1b]1717;1;c;2;;cut-off"
         );
         assert_eq!(
-            records(&output).collect::<Vec<_>>(),
+            records(&output).map(Some).collect::<Vec<_>>(),
             [
                 line(LineKind::FileHeader, None, None, "a.txt"),
                 line(LineKind::Context, Some(1), None, "a.txt"),
             ]
-            .map(|record| record.expect("a record"))
         );
     }
 
